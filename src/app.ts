@@ -4,7 +4,8 @@ import helmet from 'helmet';
 import morgan from 'morgan';
 import routes from './routes';
 import { errorMiddleware } from './middlewares/error.middleware';
-
+import swaggerUi from 'swagger-ui-express';
+import { swaggerDocument } from './docs/swagger';
 const app = express();
 
 app.use(helmet());
@@ -23,4 +24,14 @@ app.get('/api/health', (_req: Request, res: Response) => {
 app.use('/api', routes);
 app.use(errorMiddleware);
 
+app.use(
+  '/api-docs',
+  swaggerUi.serve,
+  swaggerUi.setup(swaggerDocument, {
+    customSiteTitle: 'Coffee Shop API Docs',
+    swaggerOptions: {
+      persistAuthorization: true, // Giữ nguyên token khi F5 trang
+    },
+  })
+);
 export default app;
