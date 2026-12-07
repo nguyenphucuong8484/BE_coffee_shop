@@ -1,0 +1,523 @@
+// =====================================================================
+// PRISMA SCHEMA - HỆ THỐNG ĐẶT NƯỚC ONLINE QUÁN CÀ PHÊ (1 CỬA HÀNG)
+// Stack: Node.js, TypeScript, Express, MySQL, Prisma
+// Lưu ý: Mọi bí mật cấu hình đi qua biến môi trường (.env / .env.example).
+// DB lưu chuẩn UTC; logic ranh giới ngày (Asia/Ho_Chi_Minh) xử lý tại Service.
+// =====================================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------
+// ENUMS
+// ---------------------------------------------------------------------
+
+enum UserRole {
+  CUSTOMER
+  ADMIN
+  SUPER_ADMIN
+}
+
+enum BestSellerMode {
+  AUTO      // Tự động xét theo chỉ tiêu bán/ngày trong ShopSetting
+  FORCE_ON  // Quản trị ép bật nhãn Best Seller
+  FORCE_OFF // Quản trị ép tắt nhãn Best Seller
+}
+
+enum DiscountType {
+  PERCENTAGE   // Giảm theo % (ví dụ 15.00 = 15%)
+  FIXED_AMOUNT // Giảm số tiền cố định (VNĐ)
+}
+
+enum PaymentMethod {
+  COD           // Tiền mặt khi nhận hàng (A trả B -> B nộp C)
+  BANK_TRANSFER // Chuyển khoản / QR (cần C xác nhận nhận tiền)
+}
+
+enum PaymentStatus {
+  UNPAID   // Chưa thanh toán
+  PAID     // Đã thanh toán / C đã xác nhận nhận tiền
+  REFUNDED // Đã hoàn tiền
+}
+
+enum OrderType {
+  NORMAL      // Đơn đặt hàng thông thường
+  REPLACEMENT // Đơn đổi/bù cho đơn gốc (không tính trùng doanh thu/số bán/điểm)
+}
+
+enum OrderStatus {
+  PENDING         // Chờ xác nhận
+  CONFIRMED       // Đã xác nhận (với CK: C đã xác nhận nhận tiền)
+  PREPARING       // Đang pha chế
+  DELIVERING      // Đang giao hàng (B đang giao cho A)
+  COMPLETED       // Giao thành công & hoàn tất đối soát/nhập quỹ
+  CANCELLED       // Đã hủy
+  FAILED_DELIVERY // Giao thất bại / Hoàn đơn
+}
+
+enum PointTransactionType {
+  EARN_ORDER // Cộng điểm từ đơn hoàn tất (chặn cộng trùng theo orderId)
+  ADJUSTMENT // Điều chỉnh thủ công bởi Admin (nếu cần)
+}
+
+// ---------------------------------------------------------------------
+// 1. TÀI KHOẢN & PHÂN QUYỀN (AUTH & ADMIN)
+// ---------------------------------------------------------------------
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique @db.VarChar(191)
+  passwordHash String?  @db.VarChar(255) // Nullable cho tài khoản đăng nhập Google
+  googleId     String?  @unique @db.VarChar(191)
+  fullName     String   @db.VarChar(120)
+  phone        String?  @db.VarChar(20)
+  role         UserRole @default(CUSTOMER)
+
+  // Chống bom hàng & trạng thái tài khoản
+  isBlocked     Boolean   @default(false)
+  blockedReason String?   @db.VarChar(255)
+  blockedAt     DateTime?
+
+  // Thông tin nhận hàng mặc định (dùng để điền nhanh khi đặt hàng)
+  defaultAddress      String? @db.VarChar(255)
+  defaultDeliveryNote String? @db.VarChar(255)
+  defaultZoneId       String? @db.VarChar(36)
+
+  // Điểm tích lũy của khách (cộng khi đơn COMPLETED & đối soát xong)
+  loyaltyPoints Int @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Quan hệ
+  defaultZone       DeliveryZone?      @relation("UserDefaultZone", fields: [defaultZoneId], references: [id], onDelete: SetNull)
+  refreshTokens     RefreshToken[]
+  passwordResetOtps PasswordResetOtp[]
+  orders            Order[]            @relation("CustomerOrders")
+  confirmedPayments Order[]            @relation("ConfirmedPaymentByAdmin")
+  reviews           Review[]
+  pointTransactions PointTransaction[]
+
+  @@index([role, isBlocked])
+  @@index([phone])
+  @@map("users")
+}
+
+model RefreshToken {
+  id         String    @id @default(cuid())
+  userId     String    @db.VarChar(36)
+  tokenHash  String    @unique @db.VarChar(255) // Lưu hash của refresh token, không lưu plain token
+  deviceInfo String?   @db.VarChar(255) // Tên thiết bị / User-Agent gọn
+  ipAddress  String?   @db.VarChar(45)
+  expiresAt  DateTime
+  revokedAt  DateTime? // Có giá trị khi đăng xuất thiết bị này hoặc đổi/quên mật khẩu
+  createdAt  DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt, expiresAt])
+  @@map("refresh_tokens")
+}
+
+model PasswordResetOtp {
+  id           String    @id @default(cuid())
+  userId       String    @db.VarChar(36)
+  otpHash      String    @db.VarChar(255) // Lưu hash OTP (ví dụ SHA-256 + pepper)
+  expiresAt    DateTime
+  attemptCount Int       @default(0) // Đếm số lần nhập sai OTP
+  maxAttempts  Int       @default(5)
+  lastSentAt   DateTime  @default(now()) // Mốc gửi gần nhất để giới hạn tần suất (cooldown)
+  usedAt       DateTime?
+  createdAt    DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([expiresAt])
+  @@map("password_reset_otps")
+}
+
+// ---------------------------------------------------------------------
+// 2. SẢN PHẨM, TỒN KHO, NHÃN HIỂN THỊ & TÌM KIẾM
+// ---------------------------------------------------------------------
+
+model Category {
+  id          String  @id @default(cuid())
+  name        String  @unique @db.VarChar(100)
+  slug        String  @unique @db.VarChar(120)
+  description String? @db.VarChar(255)
+  sortOrder   Int     @default(0)
+  isActive    Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  drinks Drink[]
+
+  @@index([isActive, sortOrder])
+  @@map("categories")
+}
+
+model Drink {
+  id          String  @id @default(cuid())
+  categoryId  String  @db.VarChar(36)
+  name        String  @db.VarChar(150)
+  slug        String  @unique @db.VarChar(180)
+  // Chuỗi hỗ trợ tìm kiếm tiếng Việt không dấu / chuẩn hóa (do tầng service sinh khi tạo/sửa)
+  searchText  String  @db.VarChar(500)
+  description String? @db.Text
+
+  // Ảnh lưu trên Cloudinary
+  imageUrl      String? @db.VarChar(500)
+  imagePublicId String? @db.VarChar(255) // Dùng để gọi Cloudinary destroy khi đổi/xóa ảnh
+
+  // Giá cơ bản (nếu có DrinkSize thì giá thực tế có thể theo size + basePrice)
+  basePrice Decimal @db.Decimal(12, 2)
+
+  // Tồn kho: null = không giới hạn kho; số nguyên >= 0 = có quản lý tồn kho nguyên tử
+  stockQuantity     Int?
+  lowStockThreshold Int?    // Nếu null, fallback sang ShopSetting.defaultLowStockThreshold
+  isAvailable       Boolean @default(true)
+
+  // Thống kê bán & hiển thị nhãn
+  soldCount      Int            @default(0) // Tổng số ly/món đã bán (cập nhật theo quy tắc soldCountedAt)
+  bestSellerMode BestSellerMode @default(AUTO)
+
+  // Cờ & mốc Món mới (kết hợp cờ bật/tắt và mốc thời gian để tính theo số ngày cấu hình)
+  isNewFlag   Boolean  @default(false)
+  newFromDate DateTime @default(now())
+
+  // Điểm đánh giá tổng hợp theo các Review đang hiển thị (isVisible = true)
+  averageRating Decimal @default(0.00) @db.Decimal(3, 2)
+  reviewCount   Int     @default(0)
+
+  isDeleted Boolean   @default(false) // Soft delete để giữ lịch sử tham chiếu an toàn
+  deletedAt DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  category      Category       @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  sizes         DrinkSize[]
+  drinkToppings DrinkTopping[]
+  orderItems    OrderItem[]
+  reviews       Review[]
+
+  @@index([categoryId, isAvailable, isDeleted])
+  @@index([isAvailable, isDeleted, soldCount])
+  @@index([bestSellerMode, isAvailable])
+  @@index([searchText(length: 255)])
+  @@map("drinks")
+}
+
+model DrinkSize {
+  id         String  @id @default(cuid())
+  drinkId    String  @db.VarChar(36)
+  name       String  @db.VarChar(50) // Ví dụ: S, M, L
+  priceDelta Decimal @default(0.00) @db.Decimal(12, 2) // Chênh lệch giá so với Drink.basePrice
+  isDefault  Boolean @default(false)
+  isActive   Boolean @default(true)
+  sortOrder  Int     @default(0)
+
+  drink      Drink       @relation(fields: [drinkId], references: [id], onDelete: Cascade)
+  orderItems OrderItem[]
+
+  @@unique([drinkId, name])
+  @@index([drinkId, isActive])
+  @@map("drink_sizes")
+}
+
+model Topping {
+  id            String   @id @default(cuid())
+  name          String   @unique @db.VarChar(100)
+  searchText    String   @db.VarChar(200)
+  price         Decimal  @db.Decimal(12, 2)
+  stockQuantity Int?     // null = không giới hạn kho; >= 0 = quản lý tồn kho
+  isAvailable   Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  drinkToppings     DrinkTopping[]
+  orderItemToppings OrderItemTopping[]
+
+  @@index([isAvailable])
+  @@map("toppings")
+}
+
+// Bảng nối cấu hình topping áp dụng cho từng món
+model DrinkTopping {
+  drinkId   String @db.VarChar(36)
+  toppingId String @db.VarChar(36)
+
+  drink   Drink   @relation(fields: [drinkId], references: [id], onDelete: Cascade)
+  topping Topping @relation(fields: [toppingId], references: [id], onDelete: Cascade)
+
+  @@id([drinkId, toppingId])
+  @@index([toppingId])
+  @@map("drink_toppings")
+}
+
+// ---------------------------------------------------------------------
+// 3. MÃ GIẢM GIÁ (VOUCHERS)
+// ---------------------------------------------------------------------
+
+model Voucher {
+  id                String       @id @default(cuid())
+  code              String       @unique @db.VarChar(50) // Lưu chữ hoa chuẩn hóa ở tầng service
+  description       String?      @db.VarChar(255)
+  discountType      DiscountType
+  discountValue     Decimal      @db.Decimal(12, 2) // % (0-100) hoặc số tiền cố định (VNĐ)
+  maxDiscountAmount Decimal?     @db.Decimal(12, 2) // Trần giảm tối đa khi discountType = PERCENTAGE
+  minOrderAmount    Decimal      @default(0.00) @db.Decimal(12, 2) // Giá trị đơn hàng tối thiểu (trước giảm)
+
+  startsAt  DateTime
+  expiresAt DateTime
+
+  usageLimit Int? // null = không giới hạn tổng lượt dùng; > 0 = giới hạn lượt
+  usedCount  Int  @default(0) // Tăng nguyên tử khi đơn hợp lệ được tạo/xác nhận
+
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  orders Order[]
+
+  @@index([isActive, startsAt, expiresAt])
+  @@map("vouchers")
+}
+
+// ---------------------------------------------------------------------
+// 4. KHU VỰC GIAO HÀNG, ĐẶT HÀNG, ĐỐI SOÁT A - B - C & CỘNG ĐIỂM
+// ---------------------------------------------------------------------
+
+model DeliveryZone {
+  id          String   @id @default(cuid())
+  name        String   @unique @db.VarChar(120) // Khu vực / phường / xã / tuyến đường trong tỉnh
+  shippingFee Decimal  @default(0.00) @db.Decimal(12, 2) // Mặc định 0
+  etaMinutes  Int?     // Thời gian giao dự kiến (phút)
+  isActive    Boolean  @default(true)
+  sortOrder   Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  users  User[]  @relation("UserDefaultZone")
+  orders Order[]
+
+  @@index([isActive, sortOrder])
+  @@map("delivery_zones")
+}
+
+model Order {
+  id         String    @id @default(cuid())
+  orderCode  String    @unique @db.VarChar(32) // Mã đơn thân thiện dễ đọc (ví dụ ORD-20261207-XXXX)
+  customerId String    @db.VarChar(36)
+  orderType  OrderType @default(NORMAL)
+
+  // Liên kết đơn đổi/bù tới đơn gốc (chỉ dùng khi orderType = REPLACEMENT)
+  parentOrderId String? @db.VarChar(36)
+
+  // Snapshot thông tin giao nhận của Khách (A) tại thời điểm đặt
+  customerNameSnapshot    String  @db.VarChar(120)
+  customerPhoneSnapshot   String  @db.VarChar(20)
+  shippingAddressSnapshot String  @db.VarChar(255)
+  deliveryNoteSnapshot    String? @db.VarChar(255)
+
+  // Khu vực giao & Snapshot phí ship / voucher
+  deliveryZoneId           String? @db.VarChar(36)
+  deliveryZoneNameSnapshot String  @db.VarChar(120)
+  shippingFeeSnapshot      Decimal @default(0.00) @db.Decimal(12, 2)
+
+  voucherId           String? @db.VarChar(36)
+  voucherCodeSnapshot String? @db.VarChar(50)
+  discountAmount      Decimal @default(0.00) @db.Decimal(12, 2)
+
+  // Tổng tiền tính lại ở server (subtotal - discountAmount + shippingFeeSnapshot)
+  subtotalAmount Decimal @db.Decimal(12, 2)
+  totalAmount    Decimal @db.Decimal(12, 2)
+
+  // Thanh toán & đối soát 3 bên (A đặt - B giao - C quản lý)
+  paymentMethod PaymentMethod
+  paymentStatus PaymentStatus @default(UNPAID)
+
+  // Khi C xác nhận nhận tiền (đặc biệt với BANK_TRANSFER hoặc khi đối soát COD xong)
+  paymentConfirmedAt   DateTime?
+  paymentConfirmedById String?   @db.VarChar(36)
+
+  // Thông tin người giao hàng (B) & mốc nộp tiền/đối soát về Quán (C)
+  shipperName      String?   @db.VarChar(120)
+  shipperPhone     String?   @db.VarChar(20)
+  deliveryNoteByB  String?   @db.VarChar(255)
+  remittedToShopAt DateTime? // Thời điểm B giao xong & nộp tiền/chốt đối soát cho C
+
+  // Trạng thái đơn & lý do hủy/lỗi giao hàng
+  status       OrderStatus @default(PENDING)
+  cancelReason String?     @db.VarChar(500)
+  cancelledAt  DateTime?
+
+  // Chống bom hàng / hết hạn đơn chờ xử lý
+  expiresAt DateTime? // Thời điểm tự động hết hạn nếu vẫn PENDING quá hạn cấu hình
+
+  // Tách bạch thời điểm cộng điểm và thời điểm tính số bán (soldCount)
+  pointsGrantedAt DateTime? // Null = chưa cộng điểm; khác null = đã cộng điểm (không cộng trùng)
+  soldCountedAt   DateTime? // Null = chưa cộng soldCount; khác null = đã cộng soldCount
+
+  // Cờ đánh dấu tồn kho đã được trừ hay đã hoàn (hỗ trợ xử lý idempotent trong service)
+  stockDeductedAt DateTime?
+  stockRestoredAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Quan hệ
+  customer           User               @relation("CustomerOrders", fields: [customerId], references: [id], onDelete: Restrict)
+  parentOrder        Order?             @relation("OrderReplacementChain", fields: [parentOrderId], references: [id], onDelete: Restrict)
+  replacementOrders  Order[]            @relation("OrderReplacementChain")
+  deliveryZone       DeliveryZone?      @relation(fields: [deliveryZoneId], references: [id], onDelete: SetNull)
+  voucher            Voucher?           @relation(fields: [voucherId], references: [id], onDelete: SetNull)
+  paymentConfirmedBy User?              @relation("ConfirmedPaymentByAdmin", fields: [paymentConfirmedById], references: [id], onDelete: SetNull)
+  items              OrderItem[]
+  pointTransactions  PointTransaction[]
+
+  @@index([customerId, status, createdAt])
+  @@index([status, expiresAt])
+  @@index([paymentMethod, paymentStatus, status])
+  @@index([orderType, parentOrderId])
+  @@index([createdAt])
+  @@map("orders")
+}
+
+model OrderItem {
+  id     String @id @default(cuid())
+  orderId String @db.VarChar(36)
+
+  // Nullable + SetNull: khi xóa món gốc, vẫn giữ nguyên snapshot món trong đơn hàng cũ
+  drinkId     String? @db.VarChar(36)
+  drinkSizeId String? @db.VarChar(36)
+
+  // Snapshot món & size tại thời điểm đặt hàng
+  drinkNameSnapshot     String  @db.VarChar(150)
+  drinkImageUrlSnapshot String? @db.VarChar(500)
+  sizeNameSnapshot      String? @db.VarChar(50)
+  unitPriceSnapshot     Decimal @db.Decimal(12, 2) // Đơn giá món (+ size) tại thời điểm đặt
+  quantity              Int
+  lineTotal             Decimal @db.Decimal(12, 2) // Tổng dòng (gồm cả topping * quantity)
+
+  order     Order              @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  drink     Drink?             @relation(fields: [drinkId], references: [id], onDelete: SetNull)
+  drinkSize DrinkSize?         @relation(fields: [drinkSizeId], references: [id], onDelete: SetNull)
+  toppings  OrderItemTopping[]
+
+  @@index([orderId])
+  @@index([drinkId])
+  @@map("order_items")
+}
+
+model OrderItemTopping {
+  id          String  @id @default(cuid())
+  orderItemId String  @db.VarChar(36)
+  toppingId   String? @db.VarChar(36) // SetNull nếu topping bị xóa sau này
+
+  toppingNameSnapshot  String  @db.VarChar(100)
+  toppingPriceSnapshot Decimal @db.Decimal(12, 2)
+  quantity             Int     @default(1) // Số lượng topping trên mỗi ly/món
+
+  orderItem OrderItem @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+  topping   Topping?  @relation(fields: [toppingId], references: [id], onDelete: SetNull)
+
+  @@index([orderItemId])
+  @@index([toppingId])
+  @@map("order_item_toppings")
+}
+
+model PointTransaction {
+  id          String               @id @default(cuid())
+  userId      String               @db.VarChar(36)
+  // Unique trên orderId: đảm bảo mỗi đơn hàng chỉ được cộng điểm đúng 1 lần (chặn cộng trùng)
+  orderId     String?              @unique @db.VarChar(36)
+  type        PointTransactionType
+  pointsDelta Int                  // Số điểm cộng (ví dụ +10)
+  note        String?              @db.VarChar(255)
+  createdAt   DateTime             @default(now())
+
+  user  User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  order Order? @relation(fields: [orderId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@map("point_transactions")
+}
+
+// ---------------------------------------------------------------------
+// 5. ĐÁNH GIÁ SAO & BÌNH LUẬN
+// ---------------------------------------------------------------------
+
+model Review {
+  id        String  @id @default(cuid())
+  userId    String  @db.VarChar(36)
+  // Nullable + SetNull: nếu xóa cứng/ẩn món, lịch sử đánh giá không làm gãy khóa ngoại
+  drinkId   String? @db.VarChar(36)
+  rating    Int     // 1 đến 5 sao (kiểm tra phạm vi 1..5 ở tầng service)
+  comment   String? @db.Text
+  isVisible Boolean @default(true) // Admin ẩn/xóa bình luận vi phạm
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user  User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  drink Drink? @relation(fields: [drinkId], references: [id], onDelete: SetNull)
+
+  // Mỗi user chỉ có 1 đánh giá cho mỗi món (khi đánh giá lại sẽ update bản ghi này)
+  @@unique([userId, drinkId])
+  @@index([drinkId, isVisible, createdAt])
+  @@map("reviews")
+}
+
+// ---------------------------------------------------------------------
+// 6. CẤU HÌNH SHOP (ĐƠN BẢN GHI)
+// ---------------------------------------------------------------------
+
+model ShopSetting {
+  // Dùng id cố định = 1 để đảm bảo mô hình đơn bản ghi cho 1 cửa hàng duy nhất
+  id Int @id @default(1)
+
+  shopName String  @db.VarChar(150)
+  phone    String? @db.VarChar(20)
+  address  String? @db.VarChar(255)
+
+  // Trạng thái mở / tạm ngưng nhận đơn
+  isAcceptingOrders Boolean @default(true)
+  closedMessage     String? @db.VarChar(255)
+
+  // Nút liên hệ Zalo (chỉ chấp nhận URL bắt đầu bằng https:// hoặc zalo.me ở tầng service)
+  zaloEnabled    Boolean @default(false)
+  zaloContactUrl String? @db.VarChar(500)
+  zaloNote       String? @db.VarChar(255)
+
+  // Thông tin chuyển khoản / QR thủ công
+  bankName          String? @db.VarChar(120)
+  bankAccountNumber String? @db.VarChar(60)
+  bankAccountHolder String? @db.VarChar(120)
+  bankQrImageUrl    String? @db.VarChar(500)
+  bankTransferNote  String? @db.VarChar(255)
+
+  // Ngưỡng tồn kho & Best Seller theo ngày & Món mới
+  defaultLowStockThreshold Int @default(10) // Ngưỡng cảnh báo tồn kho mặc định
+  bestSellerDailyTarget    Int @default(20) // Chỉ tiêu bán/ngày để tự động gắn Best Seller (AUTO)
+  newDrinkDays             Int @default(14) // Số ngày kể từ newFromDate để tính là Món mới
+
+  // Chính sách chống bom hàng & hạn đơn chờ xử lý
+  maxPendingOrdersPerCustomer Int @default(3)  // Số đơn PENDING tối đa cùng lúc của 1 khách
+  pendingOrderExpireMinutes     Int @default(30) // Số phút tự động hết hạn đơn PENDING chưa xác nhận
+
+  // Quy tắc cộng điểm (tạm hoãn quy đổi điểm lấy ly miễn phí)
+  pointsPerOrder    Int     @default(10)   // Số điểm cộng cố định mỗi đơn hoàn tất & đối soát xong
+  pointsEarnEnabled Boolean @default(true)
+
+  updatedAt DateTime @updatedAt
+
+  @@map("shop_settings")
+}
