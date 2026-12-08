@@ -59,25 +59,29 @@ export class AuthController {
     res.json({ success: true, message: 'Đổi mật khẩu thành công. Vui lòng đăng nhập lại.' });
   }
 
-async forgotPassword(req: Request, res: Response) {
-  const result = await authService.requestForgotPasswordOtp(req.body?.email);
-  res.json({ success: true, ...result });
-}
+  async forgotPassword(req: Request, res: Response) {
+    const result = await authService.requestForgotPasswordOtp(req.body?.email);
+    res.json({ success: true, ...result });
+  }
 
   async resetPassword(req: Request, res: Response) {
     const result = await authService.resetPasswordWithOtp(req.body);
     res.json({ success: true, ...result });
   }
 
-  // Admin quản lý khách hàng
+  // Admin quản lý danh sách khách hàng / tài khoản
   async listCustomers(req: Request, res: Response) {
     const page = Math.max(1, Number(req.query.page || 1));
     const limit = Math.min(50, Math.max(1, Number(req.query.limit || 20)));
     const isBlocked =
       req.query.isBlocked === 'true' ? true : req.query.isBlocked === 'false' ? false : undefined;
+    const role =
+      req.query.role && Object.values(UserRole).includes(req.query.role as UserRole)
+        ? (req.query.role as UserRole)
+        : undefined;
 
     const [items, total] = await userRepo.listUsers({
-      role: UserRole.CUSTOMER,
+      role,
       isBlocked,
       skip: (page - 1) * limit,
       take: limit,
@@ -85,11 +89,24 @@ async forgotPassword(req: Request, res: Response) {
     res.json({ success: true, data: { items, total, page, limit } });
   }
 
-async toggleBlockUser(req: Request, res: Response) {
+  async toggleBlockUser(req: Request, res: Response) {
+    const { isBlocked, blockedReason } = req.body;
     const data = await authService.setUserBlockStatus(
+      req.user!.userId,
+      req.user!.role,
       String(req.params.id),
-      Boolean(req.body.isBlocked),
-      req.body.reason
+      Boolean(isBlocked),
+      blockedReason
+    );
+    res.json({ success: true, data });
+  }
+
+  async updateUserRole(req: Request, res: Response) {
+    const { role } = req.body;
+    const data = await authService.updateUserRole(
+      req.user!.userId,
+      String(req.params.id),
+      role
     );
     res.json({ success: true, data });
   }

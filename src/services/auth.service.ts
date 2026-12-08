@@ -26,6 +26,8 @@ export class AuthService {
     phone: string | null;
     role: UserRole;
     isBlocked: boolean;
+    blockedReason?: string | null;
+    blockedAt?: Date | null;
     defaultAddress: string | null;
     defaultDeliveryNote: string | null;
     defaultZoneId: string | null;
@@ -39,6 +41,8 @@ export class AuthService {
       phone: user.phone,
       role: user.role,
       isBlocked: user.isBlocked,
+      ...(user.blockedReason !== undefined ? { blockedReason: user.blockedReason } : {}),
+      ...(user.blockedAt !== undefined ? { blockedAt: user.blockedAt } : {}),
       defaultAddress: user.defaultAddress,
       defaultDeliveryNote: user.defaultDeliveryNote,
       defaultZoneId: user.defaultZoneId,
@@ -367,12 +371,25 @@ export class AuthService {
     return { message: 'Đặt lại mật khẩu thành công. Vui lòng đăng nhập lại.' };
   }
 
-  // Quản trị (Admin / Super Admin) khóa hoặc mở khóa khách hàng chống bom hàng
-  async setUserBlockStatus(targetUserId: string, isBlocked: boolean, reason?: string) {
+  // Quản trị (Admin / Super Admin) khóa hoặc mở khóa tài khoản chống bom hàng
+  async setUserBlockStatus(
+    actorId: string,
+    actorRole: UserRole,
+    targetUserId: string,
+    isBlocked: boolean,
+    reason?: string
+  ) {
+    if (actorId === targetUserId) {
+      throw new AppError('Không thể tự khóa tài khoản của chính mình', 400);
+    }
+
     const target = await this.userRepo.findById(targetUserId);
     if (!target) throw new AppError('Không tìm thấy tài khoản', 404);
     if (target.role === UserRole.SUPER_ADMIN) {
       throw new AppError('Không thể khóa tài khoản SUPER_ADMIN', 403);
+    }
+    if (actorRole !== UserRole.SUPER_ADMIN && target.role === UserRole.ADMIN) {
+      throw new AppError('Chỉ SUPER_ADMIN mới có quyền khóa hoặc mở khóa tài khoản ADMIN', 403);
     }
 
     const updated = await this.userRepo.updateUser(targetUserId, {
@@ -385,6 +402,26 @@ export class AuthService {
       await this.userRepo.revokeAllUserRefreshTokens(targetUserId);
     }
 
+    return this.sanitizeUser(updated);
+  }
+
+  // SUPER_ADMIN nâng hoặc hạ quyền tài khoản (CUSTOMER <-> ADMIN)
+  async updateUserRole(actorId: string, targetUserId: string, newRole: UserRole) {
+    if (actorId === targetUserId) {
+      throw new AppError('Không thể tự thay đổi quyền của chính mình', 400);
+    }
+
+    if (newRole !== UserRole.CUSTOMER && newRole !== UserRole.ADMIN) {
+      throw new AppError('Role hợp lệ chỉ có thể là CUSTOMER hoặc ADMIN', 400);
+    }
+
+    const target = await this.userRepo.findById(targetUserId);
+    if (!target) throw new AppError('Không tìm thấy tài khoản', 404);
+    if (target.role === UserRole.SUPER_ADMIN) {
+      throw new AppError('Không thể thay đổi quyền của tài khoản SUPER_ADMIN khác', 403);
+    }
+
+    const updated = await this.userRepo.updateUser(targetUserId, { role: newRole });
     return this.sanitizeUser(updated);
   }
 }

@@ -1,0 +1,15 @@
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+const express_1 = require("express");
+const client_1 = require("@prisma/client");
+const review_controller_1 = require("../controllers/review.controller");
+const auth_middleware_1 = require("../middlewares/auth.middleware");
+const role_middleware_1 = require("../middlewares/role.middleware");
+const router = (0, express_1.Router)();
+const controller = new review_controller_1.ReviewController();
+const adminOnly = [auth_middleware_1.authenticate, (0, role_middleware_1.authorizeRoles)(client_1.UserRole.ADMIN, client_1.UserRole.SUPER_ADMIN)];
+router.get('/drink/:drinkId', controller.getDrinkReviews.bind(controller));
+router.post('/', auth_middleware_1.authenticate, controller.createReview.bind(controller));
+router.get('/admin', ...adminOnly, controller.adminGetReviews.bind(controller));
+router.patch('/admin/:id/visibility', ...adminOnly, controller.toggleVisibility.bind(controller));
+exports.default = router;

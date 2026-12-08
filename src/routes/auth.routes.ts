@@ -35,5 +35,11 @@ router.patch(
   authorizeRoles(UserRole.ADMIN, UserRole.SUPER_ADMIN),
   controller.toggleBlockUser.bind(controller)
 );
+router.patch(
+  '/admin/users/:id/role',
+  authenticate,
+  authorizeRoles(UserRole.SUPER_ADMIN),
+  controller.updateUserRole.bind(controller)
+);
 
 export default router;

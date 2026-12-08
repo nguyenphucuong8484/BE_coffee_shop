@@ -1,0 +1,16 @@
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+const express_1 = require("express");
+const client_1 = require("@prisma/client");
+const voucher_controller_1 = require("../controllers/voucher.controller");
+const auth_middleware_1 = require("../middlewares/auth.middleware");
+const role_middleware_1 = require("../middlewares/role.middleware");
+const router = (0, express_1.Router)();
+const controller = new voucher_controller_1.VoucherController();
+const adminOnly = [auth_middleware_1.authenticate, (0, role_middleware_1.authorizeRoles)(client_1.UserRole.ADMIN, client_1.UserRole.SUPER_ADMIN)];
+router.get('/', controller.getPublicVouchers.bind(controller));
+router.post('/preview', auth_middleware_1.authenticate, controller.previewVoucher.bind(controller));
+router.get('/admin', ...adminOnly, controller.adminGetVouchers.bind(controller));
+router.post('/admin', ...adminOnly, controller.createVoucher.bind(controller));
+router.patch('/admin/:id', ...adminOnly, controller.updateVoucher.bind(controller));
+exports.default = router;

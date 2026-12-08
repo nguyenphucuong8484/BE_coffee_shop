@@ -1,0 +1,22 @@
+"use strict";
+var __importDefault = (this && this.__importDefault) || function (mod) {
+    return (mod && mod.__esModule) ? mod : { "default": mod };
+};
+Object.defineProperty(exports, "__esModule", { value: true });
+const express_1 = require("express");
+const auth_routes_1 = __importDefault(require("./auth.routes"));
+const drink_routes_1 = __importDefault(require("./drink.routes"));
+const setting_routes_1 = __importDefault(require("./setting.routes"));
+const voucher_routes_1 = __importDefault(require("./voucher.routes"));
+const order_routes_1 = __importDefault(require("./order.routes"));
+const review_routes_1 = __importDefault(require("./review.routes"));
+const user_routes_1 = __importDefault(require("./user.routes"));
+const router = (0, express_1.Router)();
+router.use('/auth', auth_routes_1.default);
+router.use('/menu', drink_routes_1.default);
+router.use('/settings', setting_routes_1.default);
+router.use('/vouchers', voucher_routes_1.default);
+router.use('/orders', order_routes_1.default);
+router.use('/reviews', review_routes_1.default);
+router.use('/users', user_routes_1.default);
+exports.default = router;
