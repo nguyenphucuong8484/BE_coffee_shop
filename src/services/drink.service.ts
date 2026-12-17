@@ -63,6 +63,21 @@ export class DrinkService {
     if (!name) throw new AppError('Tên danh mục là bắt buộc', 400);
 
     const slug = slugifyVietnamese(name);
+    const existing = await prisma.category.findUnique({ where: { slug } });
+
+    if (existing) {
+      // Nếu danh mục từng bị ẩn (soft delete) thì bật lại luôn thay vì báo lỗi trùng
+      if (!existing.isActive) {
+        return this.drinkRepo.updateCategory(existing.id, {
+          name,
+          description: input.description?.trim() || null,
+          sortOrder: Number(input.sortOrder ?? existing.sortOrder),
+          isActive: true,
+        });
+      }
+      throw new AppError('Danh mục đã tồn tại', 409);
+    }
+
     return this.drinkRepo.createCategory({
       name,
       slug,
@@ -88,14 +103,13 @@ export class DrinkService {
     });
   }
 
-
-    async deleteCategory(id: string) {
+  async deleteCategory(id: string) {
     const existing = await this.drinkRepo.findCategoryById(id);
     if (!existing) throw new AppError('Không tìm thấy danh mục', 404);
 
-    // Đếm xem còn món nào (chưa bị xóa) nằm trong danh mục này không
+    // Đếm tất cả món gắn với danh mục này (kể cả món đã soft delete) để tránh lỗi khóa ngoại
     const drinkCount = await prisma.drink.count({
-      where: { categoryId: id, isDeleted: false },
+      where: { categoryId: id },
     });
 
     if (drinkCount > 0) {
@@ -104,11 +118,11 @@ export class DrinkService {
       return { deleted: false, message: 'Danh mục đang có món nên đã được chuyển sang trạng thái ẩn' };
     }
 
-    // Nếu danh mục trống thì xóa cứng khỏi DB
+    // Nếu danh mục trống hoàn toàn thì xóa cứng khỏi DB
     await prisma.category.delete({ where: { id } });
     return { deleted: true, message: 'Đã xóa vĩnh viễn danh mục' };
   }
-  
+
   // ================= DRINK =================
   async listDrinks(
     query: { categoryId?: string; q?: string; page?: number; limit?: number },
@@ -154,7 +168,7 @@ export class DrinkService {
       ...drink,
       toppings: drink.drinkToppings.map((dt) => dt.topping).filter((t) => t.isAvailable),
       drinkToppings: undefined,
-     badges: this.computeDrinkBadges(drink, todaySoldMap[drink.id] || 0, config),
+      badges: this.computeDrinkBadges(drink, todaySoldMap[drink.id] || 0, config),
     };
   }
 
@@ -180,16 +194,16 @@ export class DrinkService {
     if (!category) throw new AppError('Danh mục không tồn tại', 404);
 
     if (input.toppingIds && input.toppingIds.length > 0) {
-   const uniqueToppingIds = Array.from(new Set(input.toppingIds));
-   const foundToppings = await prisma.topping.findMany({
-     where: { id: { in: uniqueToppingIds } },
-     select: { id: true },
-   });
-   if (foundToppings.length !== uniqueToppingIds.length) {
-     throw new AppError('Một hoặc nhiều toppingId không tồn tại trong hệ thống', 400);
-   }
-   input.toppingIds = uniqueToppingIds;
- }
+      const uniqueToppingIds = Array.from(new Set(input.toppingIds));
+      const foundToppings = await prisma.topping.findMany({
+        where: { id: { in: uniqueToppingIds } },
+        select: { id: true },
+      });
+      if (foundToppings.length !== uniqueToppingIds.length) {
+        throw new AppError('Một hoặc nhiều toppingId không tồn tại trong hệ thống', 400);
+      }
+      input.toppingIds = uniqueToppingIds;
+    }
 
     if (input.stockQuantity !== undefined && input.stockQuantity !== null && Number(input.stockQuantity) < 0) {
       throw new AppError('Số lượng tồn kho không được âm', 400);
@@ -343,7 +357,7 @@ export class DrinkService {
     if (!existing) throw new AppError('Không tìm thấy món', 404);
 
     const uploaded = await uploadDrinkImage(file.buffer);
-    const updated = await this.drinkRepo. updateDrink(drinkId, {
+    const updated = await this.drinkRepo.updateDrink(drinkId, {
       imageUrl: uploaded.url,
       imagePublicId: uploaded.publicId,
     });
