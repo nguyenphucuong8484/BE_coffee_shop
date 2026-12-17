@@ -88,6 +88,27 @@ export class DrinkService {
     });
   }
 
+
+    async deleteCategory(id: string) {
+    const existing = await this.drinkRepo.findCategoryById(id);
+    if (!existing) throw new AppError('Không tìm thấy danh mục', 404);
+
+    // Đếm xem còn món nào (chưa bị xóa) nằm trong danh mục này không
+    const drinkCount = await prisma.drink.count({
+      where: { categoryId: id, isDeleted: false },
+    });
+
+    if (drinkCount > 0) {
+      // Nếu còn món thì soft delete (ẩn danh mục) để tránh lỗi khóa ngoại
+      await this.drinkRepo.updateCategory(id, { isActive: false });
+      return { deleted: false, message: 'Danh mục đang có món nên đã được chuyển sang trạng thái ẩn' };
+    }
+
+    // Nếu danh mục trống thì xóa cứng khỏi DB
+    await prisma.category.delete({ where: { id } });
+    return { deleted: true, message: 'Đã xóa vĩnh viễn danh mục' };
+  }
+  
   // ================= DRINK =================
   async listDrinks(
     query: { categoryId?: string; q?: string; page?: number; limit?: number },

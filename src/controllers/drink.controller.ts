@@ -48,6 +48,10 @@ export class DrinkController {
     const data = await drinkService.updateCategory(String(req.params.id), req.body);
     res.json({ success: true, data });
   }
+  async deleteCategory(req: Request, res: Response) {
+    await drinkService.deleteCategory(String(req.params.id));
+    res.json({ success: true, message: 'Đã xóa danh mục' });
+  }
 
   async adminGetDrinks(req: Request, res: Response) {
     const data = await drinkService.listDrinks(

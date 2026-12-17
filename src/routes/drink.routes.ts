@@ -19,7 +19,7 @@ router.get('/toppings', controller.getToppings.bind(controller));
 router.get('/admin/categories', ...adminOnly, controller.adminGetCategories.bind(controller));
 router.post('/admin/categories', ...adminOnly, controller.createCategory.bind(controller));
 router.patch('/admin/categories/:id', ...adminOnly, controller.updateCategory.bind(controller));
-
+router.delete('/admin/categories/:id', ...adminOnly, controller.deleteCategory.bind(controller));
 router.get('/admin/drinks', ...adminOnly, controller.adminGetDrinks.bind(controller));
 router.post('/admin/drinks', ...adminOnly, controller.createDrink.bind(controller));
 router.patch('/admin/drinks/:id', ...adminOnly, controller.updateDrink.bind(controller));
