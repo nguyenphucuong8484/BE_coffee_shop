@@ -1,7 +1,7 @@
 import { DiscountType } from '@prisma/client';
 import { VoucherRepository } from '../repositories/voucher.repository';
 import { AppError } from '../utils/app-error';
-
+import { prisma } from '../config/prisma'
 export class VoucherService {
   private voucherRepo = new VoucherRepository();
 
@@ -96,6 +96,27 @@ export class VoucherService {
         : {}),
       ...(input.isActive !== undefined ? { isActive: Boolean(input.isActive) } : {}),
     });
+  }
+
+  async deleteVoucher(id: string) {
+    const existing = await this.voucherRepo.findById(id);
+    if (!existing) throw new AppError('Không tìm thấy mã giảm giá', 404);
+
+    // Đếm xem đã có đơn hàng nào dùng voucher này chưa để tránh lỗi khóa ngoại
+    const orderCount = await prisma.order.count({
+      where: { voucherId: id },
+    });
+
+    if (orderCount > 0) {
+      await this.voucherRepo.update(id, { isActive: false });
+      return {
+        deleted: false,
+        message: 'Mã giảm giá đã có đơn hàng sử dụng nên đã được chuyển sang trạng thái ngưng áp dụng',
+      };
+    }
+
+    await prisma.voucher.delete({ where: { id } });
+    return { deleted: true, message: 'Đã xóa vĩnh viễn mã giảm giá' };
   }
 
   async evaluateVoucher(rawCode: string, subtotalAmount: number, _userId?: string) {

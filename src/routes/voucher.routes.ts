@@ -14,5 +14,5 @@ router.post('/preview', authenticate, controller.previewVoucher.bind(controller)
 router.get('/admin', ...adminOnly, controller.adminGetVouchers.bind(controller));
 router.post('/admin', ...adminOnly, controller.createVoucher.bind(controller));
 router.patch('/admin/:id', ...adminOnly, controller.updateVoucher.bind(controller));
-
+router.delete('/admin/:id', ...adminOnly, controller.deleteVoucher.bind(controller));
 export default router;

@@ -49,4 +49,9 @@ export class VoucherController {
     const data = await voucherService.updateVoucher(String(req.params.id), req.body);
     res.json({ success: true, data });
   }
+
+  async deleteVoucher(req: Request, res: Response) {
+    const result = await voucherService.deleteVoucher(String(req.params.id));
+    res.json({ success: true, ...result });
+  }
 }
